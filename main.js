@@ -58,6 +58,10 @@ async function main() {
 
   // 启动服务并等待就绪（避免冷启动竞态导致首个请求失败）
   const api = startService()
+  // 日期/星期统一按北京时间计算（与运行环境时区无关，兼容 UTC 的 Actions 与任意时区的 Docker/本地）
+  const now = new Date()
+  const date = beijingDateStr(now)
+
   // 在刷新前记下每个账号「已落盘 token」的年龄：写回失败时，Secret 里还是旧 token，
   // 用这个值判断还能撑多久；刷新后内存里的 tokenRefreshedAt 并不代表已经写回成功。
   const persistedTokenAges = userinfo.map(u => beijingDateAgeDays(u?.tokenRefreshedAt, now))
@@ -68,10 +72,6 @@ async function main() {
     close_api(api)
     throw e
   }
-
-  // 日期/星期统一按北京时间计算（与运行环境时区无关，兼容 UTC 的 Actions 与任意时区的 Docker/本地）
-  const now = new Date()
-  const date = beijingDateStr(now)
 
   // 手动触发（WebUI「立即签到」/ scheduler.js once）时跳过当日已完成签到的账号；
   // 定时任务与 GitHub Actions 不设置该标记，保持完整执行。
