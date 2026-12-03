@@ -49,6 +49,21 @@ https://kg.neteaseapi.cc.cd/
 > 
 > **在仓库`Settings`设置`PAT Secret`，再执行登录 确保`Secrets and variables` - `Actions`中成功写入`USERINFO`再执行签到**
 
+> [!WARNING]
+> **PAT 过期 / `HTTP 401: Bad credentials`**
+>
+> 症状：签到本身成功，但任务最后报 `secret <USERINFO> token刷新失败`，日志里能看到
+> `failed to fetch public key: HTTP 401: Bad credentials`。这是仓库 Secret `PAT` 已过期或被撤销，
+> 每周刷新出的新 token 写不回 `USERINFO`。旧 token 通常还能用约两个月，之后酷狗会返回
+> `error_code 20018`，只能重新登录。
+>
+> 处理步骤：
+>
+> 1. 重新生成 fine-grained PAT：`Metadata` 只读、`Secrets` 读写、`Repository access` 仅选择本仓库；
+> 2. 到仓库 `Settings → Secrets and variables → Actions` 更新 Secret `PAT`；
+> 3. 重新运行「二维码登录」或「手机号登录」写入新的 `USERINFO`（旧 token 已失效时必须做）；
+> 4. 再运行「签到」验证。`USERINFO` 的 Updated 时间应随每次成功刷新而变化，长期不变说明 PAT 写入失败。
+
 $${\color{red}避免将PAT秘钥复制于Windows记事本中，可能存在的字号字体问题会导致秘钥中所有下划线消失导致秘钥出错}$$
 
 ## Docker 部署

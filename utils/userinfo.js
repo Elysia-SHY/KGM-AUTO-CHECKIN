@@ -6,6 +6,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { printBlue, printGreen, printRed, printYellow } from './colorOut.js'
+import { beijingDateStr } from './date.js'
 import { hasSecretWriteToken, setRepoSecret } from './githubSecrets.js'
 import { maskIdentifier, sanitizeForLog, shouldPrintSensitiveValue } from './safeLog.js'
 import { isValidDevice } from './device.js'
@@ -33,11 +34,15 @@ function parseUserinfoJson(text) {
  * @param {boolean} append - 是否追加模式（已存在则更新，否则添加）
  */
 function upsertUser(userinfo, loginUser, append) {
+  // 登录成功即视为拿到一枚新 token，记录北京时间日期：
+  // 签到主流程据此判断 token 年龄，并决定何时需要刷新/是否该因写回失败而告警。
+  const tokenRefreshedAt = beijingDateStr()
   if (append) {
     for (const user of userinfo) {
       if (user.userid == loginUser.userid) {
         printYellow(`userid: ${maskIdentifier(user.userid)} 此账号已存在, 仅更新登录信息`)
         user.token = loginUser.token
+        user.tokenRefreshedAt = tokenRefreshedAt
         // 重新登录 = 换用登录流程预生成的新设备标识（统一方案：所有账号每账号一套）
         if (isValidDevice(loginUser.device)) {
           user.device = { ...loginUser.device }
@@ -46,7 +51,7 @@ function upsertUser(userinfo, loginUser, append) {
       }
     }
   }
-  const entry = { userid: loginUser.userid, token: loginUser.token }
+  const entry = { userid: loginUser.userid, token: loginUser.token, tokenRefreshedAt }
   if (isValidDevice(loginUser.device)) entry.device = { ...loginUser.device }
   userinfo.push(entry)
 }
@@ -137,15 +142,27 @@ function saveUserinfo(userinfo) {
     try {
       setRepoSecret('USERINFO', userinfoJSON)
       printGreen('secret <USERINFO> 更改成功')
+      return
     } catch (error) {
       printRed('自动写入 secret <USERINFO> 出错')
       console.dir(sanitizeForLog({ message: error.message }), { depth: null })
       printUserinfoFallback(userinfoJSON)
+      // 登录成功但凭据没落盘，必须让工作流失败：
+      // 否则用户会以为登录已完成，实际 Secret 里还是旧 token，下一次签到直接 20018。
+      throw new Error(
+        '登录成功，但 USERINFO 写入失败。请检查 PAT 是否过期、Secrets 是否为读写权限；' +
+        '也可重新运行并把 print_userinfo 选为「是」手动保存 USERINFO。'
+      )
     }
-  } else {
-    printYellow('PAT/GH_TOKEN 未配置，无法自动写入 secret <USERINFO>')
-    printUserinfoFallback(userinfoJSON)
+    return
   }
+
+  printYellow('PAT/GH_TOKEN 未配置，无法自动写入 secret <USERINFO>')
+  printUserinfoFallback(userinfoJSON)
+  throw new Error(
+    '登录成功，但未配置 PAT/GH_TOKEN，USERINFO 未保存。' +
+    '请配置 PAT 后重试，或把 print_userinfo 选为「是」手动保存。'
+  )
 }
 
 /**

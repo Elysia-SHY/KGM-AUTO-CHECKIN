@@ -33,7 +33,28 @@ function beijingDateStr(d = new Date()) {
 }
 
 /**
- * 判断当前（或指定时刻）的北京时间是否为周日（token 每周日刷新）
+ * 计算某个北京日期字符串距今天的天数。
+ *
+ * 用于判断 token 是否需要刷新：GitHub Actions 的 schedule 可能延迟数小时，
+ * 把周日 01:10 的任务拖到周一执行；若仍用「当前是否周日」判断，整周都会漏刷。
+ * 改为按「上次成功刷新距今 >= 6 天」判断，与具体星期解耦。
+ *
+ * @param {string} dateStr 北京日期字符串（YYYY-MM-DD）
+ * @param {Date} [d=new Date()]
+ * @returns {number} 天数；日期缺失/格式非法时返回 Infinity（视为需要刷新）
+ */
+function beijingDateAgeDays(dateStr, d = new Date()) {
+  const text = typeof dateStr === 'string' ? dateStr.trim() : ''
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return Infinity
+  const start = Date.parse(`${text}T00:00:00+08:00`)
+  const today = Date.parse(`${beijingDateStr(d)}T00:00:00+08:00`)
+  if (!Number.isFinite(start) || !Number.isFinite(today)) return Infinity
+  return Math.floor((today - start) / 86400000)
+}
+
+/**
+ * 判断当前（或指定时刻）的北京时间是否为周日。
+ * 签到主流程已改为按「上次刷新距今天数」判断，不再依赖星期；此函数保留给外部脚本使用。
  * @param {Date} [d=new Date()]
  * @returns {boolean}
  */
@@ -108,4 +129,4 @@ function nextCronRuns(schedule, timeZone, n = 3) {
   return results
 }
 
-export { beijingDateStr, isBeijingSunday, nextCronRuns }
+export { beijingDateStr, beijingDateAgeDays, isBeijingSunday, nextCronRuns }
