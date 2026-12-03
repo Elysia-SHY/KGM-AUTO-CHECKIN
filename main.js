@@ -5,7 +5,7 @@ import { sendNotify } from "./utils/notify.js";
 import { close_api, delay, send, startService, waitForApi } from "./utils/utils.js";
 import { writeUserinfoFile, parseUserinfoJson } from "./utils/userinfo.js";
 import { buildDeviceCookie, migrateUserinfoDevice } from "./utils/device.js";
-import { beijingDateStr, isBeijingSunday } from "./utils/date.js";
+import { beijingDateAgeDays, beijingDateStr } from "./utils/date.js";
 import { checkinStateEnabled, loadDoneToday, saveDoneToday } from "./utils/checkinState.js";
 import { mergeInvalidCreds, mergeVipExpiries, readCheckinStatus, writeCheckinStatus } from "./utils/checkinStatus.js";
 import { sendInvalidCredentialNotices } from "./utils/mailNotice.js";
@@ -58,6 +58,10 @@ async function main() {
 
   // 启动服务并等待就绪（避免冷启动竞态导致首个请求失败）
   const api = startService()
+  // 在刷新前记下每个账号「已落盘 token」的年龄：写回失败时，Secret 里还是旧 token，
+  // 用这个值判断还能撑多久；刷新后内存里的 tokenRefreshedAt 并不代表已经写回成功。
+  const persistedTokenAges = userinfo.map(u => beijingDateAgeDays(u?.tokenRefreshedAt, now))
+
   try {
     await waitForApi()
   } catch (e) {
@@ -160,8 +164,11 @@ async function main() {
         invalidCreds[String(user.userid)] = null
         printMagenta(`${tag} 账号 ${safeNickname} 开始签到`)
 
-        // 周日刷新token
-        if (isBeijingSunday(now)) {
+        // 刷新 token：按「上次成功刷新距今天数」判断，而不是判断今天是否周日。
+        // GitHub Actions 的 schedule 可能延迟数小时，把周日 01:10 的任务拖到周一；
+        // 只看星期会导致整周漏刷，旧 token 约两个月后过期，最终只能重新登录。
+        const tokenAgeDays = beijingDateAgeDays(user.tokenRefreshedAt, now)
+        if (!Number.isFinite(tokenAgeDays) || tokenAgeDays >= 6) {
           const refreshToken = await send(`/login/token?timestrap=${Date.now()}`, "POST", headers)
           // 必须校验新 token 确实是非空字符串：上游偶发返回 status=1 却不带 data.token，
           // 旧写法 `data.token !== user.token` 在此时成立（undefined !== 旧值），会把
@@ -170,15 +177,26 @@ async function main() {
           // 结论：宁可这次不刷新，也绝不能把空值写进凭据。
           const rawNewToken = refreshToken?.status == 1 ? refreshToken?.data?.token : null
           const newToken = typeof rawNewToken === 'string' ? rawNewToken.trim() : ''
-          if (newToken && newToken !== String(user.token || '').trim()) {
+          if (refreshToken?.status == 1 && newToken) {
+            if (newToken !== String(user.token || '').trim()) {
+              printYellow(`${tag} 账号 ${safeNickname} 已刷新token`)
+              user.token = newToken
+              // 用新 token 重建本次请求的 headers，使后续听歌/VIP 领取使用刷新后的凭证
+              headers = { 'cookie': buildDeviceCookie(user, 'token=' + user.token + '; userid=' + user.userid) }
+            } else {
+              printYellow(`${tag} 账号 ${safeNickname} token 未变化，记录本次刷新时间`)
+            }
+            // 即使 token 没变也记录刷新日期并写回，避免每次运行都重复请求刷新接口
+            user.tokenRefreshedAt = date
             needRefresh = true
-            printYellow(`${tag} 账号 ${safeNickname} 需要刷新token`)
-            user.token = newToken
-            // 用新 token 重建本次请求的 headers，使后续听歌/VIP 领取使用刷新后的凭证
-            headers = { 'cookie': buildDeviceCookie(user, 'token=' + user.token + '; userid=' + user.userid) }
           } else if (refreshToken?.status == 1 && !newToken) {
             // 刷新接口返回成功但没给有效 token：保持原 token 继续本次签到
             printYellow(`${tag} 账号 ${safeNickname} token 刷新响应缺少有效 token，已保留原 token`)
+          } else {
+            printYellow(
+              `${tag} 账号 ${safeNickname} token 刷新接口失败` +
+              `（status ${refreshToken?.status ?? '未知'}），保留原 token`
+            )
           }
         }
 
@@ -368,6 +386,10 @@ async function main() {
   // 刷新后的凭据持久化：Docker 部署写入 USERINFO_FILE 文件（挂载卷），
   // Actions 部署写入 GitHub Secret <USERINFO>（使用完整 userinfo 数组，保留所有用户包括过期账号）
   let secretError = null
+  let tokenWriteWarning = ''
+  // 写回失败时，Secret 里仍是旧 token；用「本轮开始时」的 token 年龄判断风险，
+  // 而不是用刚刷新到内存里的新时间（那个时间并没有落盘）。
+  const oldestPersistedTokenAge = Math.max(...persistedTokenAges)
   // 兜底校验：写回前确认每个账号的 token 都是非空字符串。
   // 凭据文件/Secret 是整份覆盖写的，写进一次 undefined（JSON 序列化会直接丢掉该字段）
   // 就意味着该账号永久失效，所以宁可本次不写回也不要把残缺数组落盘。
@@ -394,10 +416,29 @@ async function main() {
         printRed("token刷新失败")
         console.dir(sanitizeForLog({ message: error.message }), { depth: null })
         secretError = new Error("secret <USERINFO> token刷新失败")
+        tokenWriteWarning =
+          Number.isFinite(oldestPersistedTokenAge) && oldestPersistedTokenAge < 45
+            ? `token 刷新写回失败（Secret 中旧 token 约 ${oldestPersistedTokenAge} 天），请尽快更新 PAT`
+            : 'token 刷新写回失败，旧 token 即将或已经过期，请立即修复 PAT 并重新登录'
       }
     } else {
       printYellow("存在账号需要刷新token，但是未配置PAT，未刷新token最多两个月后过期")
+      tokenWriteWarning = '未配置 PAT，token 无法写回，约两个月后可能过期'
     }
+  }
+
+  // PAT 失效时不要直接把整轮签到判死：签到本身可能已经成功，旧 token 通常还能用一段时间。
+  // 但必须在日志、Actions 注解和通知里大声告警；超过 45 天仍写不回去才升级为失败。
+  if (secretError && Number.isFinite(oldestPersistedTokenAge) && oldestPersistedTokenAge < 45) {
+    printYellow(
+      `警告：token 刷新写回失败，但 Secret 中的旧 token 仍可用（约 ${oldestPersistedTokenAge} 天）；` +
+      '请尽快更新 PAT（Metadata 只读 + Secrets 读写，仓库仅选本仓库）'
+    )
+    console.log(
+      `::warning::token 刷新写回失败（PAT 失效/过期？）；旧 token 约 ${oldestPersistedTokenAge} 天，` +
+      '请更新仓库 Secret PAT'
+    )
+    secretError = null
   }
 
   // 凭据失效汇总：比逐条 error_code 更容易看出「该做什么」——这几个账号只能重新登录，
@@ -459,6 +500,9 @@ async function main() {
   content += `✅ 成功: ${successCount}  ⏭ 跳过: ${skipCount}  ❌ 失败: ${failCount}\n`
   if (invalidCredList.length > 0) {
     content += `⚠️ 需重新登录: ${invalidCredList.join('、')}\n`
+  }
+  if (tokenWriteWarning) {
+    content += `⚠️ ${tokenWriteWarning}\n`
   }
 
   for (const r of notifyResults) {

@@ -16,7 +16,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { probeDirWritable, writeUserinfoFile } from '../utils/userinfo.js'
+import { probeDirWritable, upsertUser, writeUserinfoFile } from '../utils/userinfo.js'
+import { beijingDateStr } from '../utils/date.js'
 
 /** 每个用例一个独立临时目录 */
 function tmpDir() {
@@ -88,4 +89,20 @@ test('未配置 USERINFO_FILE 时直接返回 false（不做任何写入）', ()
   } finally {
     if (prev !== undefined) process.env.USERINFO_FILE = prev
   }
+})
+
+test('upsertUser 新账号会记录 tokenRefreshedAt（北京时间日期）', () => {
+  const list = []
+  upsertUser(list, { userid: '1001', token: 'new-token' }, false)
+  assert.equal(list.length, 1)
+  assert.equal(list[0].token, 'new-token')
+  assert.equal(list[0].tokenRefreshedAt, beijingDateStr())
+})
+
+test('upsertUser 更新已有账号时也刷新 tokenRefreshedAt', () => {
+  const list = [{ userid: '1001', token: 'old-token', tokenRefreshedAt: '2020-01-01' }]
+  upsertUser(list, { userid: '1001', token: 'new-token' }, true)
+  assert.equal(list.length, 1)
+  assert.equal(list[0].token, 'new-token')
+  assert.equal(list[0].tokenRefreshedAt, beijingDateStr())
 })

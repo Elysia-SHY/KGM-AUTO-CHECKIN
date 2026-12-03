@@ -41,6 +41,8 @@ jobs:
         run: npm run main
         env:
           USERINFO: ${{ secrets.USERINFO }}
+          # PAT 用于 token 刷新后写回 USERINFO；必须是未过期的 fine-grained PAT，
+          # 且 Secrets 权限为 Read and write。401 Bad credentials = PAT 已失效/被撤销。
           PAT: ${{ secrets.PAT }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           # 通知渠道
